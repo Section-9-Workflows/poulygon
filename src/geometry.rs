@@ -4,6 +4,7 @@
 pub use crate::vertex::Vertex;
 
 /// Four corners in perimeter order, with one flat color for the native backend.
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Quad {
     points: [[f32; 3]; 4],
@@ -11,6 +12,10 @@ pub struct Quad {
 }
 
 impl Quad {
+    pub fn points(&self) -> &[[f32; 3]; 4] {
+        &self.points
+    }
+
     pub fn new(points: [[f32; 3]; 4], color: [u8; 4]) -> Result<Self, &'static str> {
         if points.iter().flatten().any(|v| !v.is_finite()) {
             return Err("non-finite quad position");
@@ -23,6 +28,10 @@ impl Quad {
 pub struct Frame {
     vertices: Vec<Vertex>,
     capacity: usize,
+    #[cfg(feature = "native")]
+    pub(crate) meshes: Vec<crate::platform::Mesh>,
+    #[cfg(feature = "native")]
+    pub(crate) indices: Vec<Vec<u16>>,
 }
 
 impl Frame {
@@ -30,15 +39,63 @@ impl Frame {
         Self {
             vertices: Vec::new(),
             capacity,
+            #[cfg(feature = "native")]
+            meshes: Vec::new(),
+            #[cfg(feature = "native")]
+            indices: Vec::new(),
         }
     }
 
     pub fn clear(&mut self) {
         self.vertices.clear();
+        #[cfg(feature = "native")]
+        {
+            self.meshes.clear();
+            for page in &mut self.indices {
+                page.clear();
+            }
+        }
     }
 
     pub fn vertices(&self) -> &[Vertex] {
         &self.vertices
+    }
+
+    #[cfg(feature = "native")]
+    pub fn mesh(
+        &mut self,
+        mesh: &crate::platform::Mesh,
+        ranges: impl Iterator<Item = std::ops::Range<usize>>,
+    ) -> Result<(), &'static str> {
+        self.meshes.push(mesh.clone());
+        for range in ranges {
+            if range.start > range.end || range.end > mesh.0.quads {
+                return Err("invalid mesh range");
+            }
+            for quad in range {
+                let vertex = mesh.0.base as usize + quad * 4;
+                let page = vertex / 65536;
+                if self.indices.len() <= page {
+                    self.indices.resize_with(page + 1, Vec::new);
+                }
+                let out = &mut self.indices[page];
+                if out.len() > 0x3fffff - 6 {
+                    return Err("index window exceeds draw capacity");
+                }
+                out.try_reserve(6)
+                    .map_err(|_| "could not allocate mesh indices")?;
+                let base = (vertex % 65536) as u16;
+                out.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn index_count(&self) -> usize {
+        let count = self.vertices.len();
+        #[cfg(feature = "native")]
+        let count = count + self.indices.iter().map(Vec::len).sum::<usize>();
+        count
     }
 
     /// Appends a retained mesh using a column-major local-to-clip matrix.

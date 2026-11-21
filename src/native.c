@@ -27,11 +27,21 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+/* Four vertices per quad keep every face within one 16-bit index window. */
+#define MESH_WINDOW_VERTICES 65536u
+#define MESH_WINDOWS 128u
+struct facet_mesh {
+    uint32_t base, count;
+    bool used;
+    struct facet_mesh *next;
+};
 struct facet {
     int fd, kd;
     uint32_t width, height, stride, connector, context, syncobj, fb[2], next;
     struct poulsback_frame_bo color[2], depth, pds, vertices, geometry;
-    struct sgx535_vertex_code vertex_code;
+    struct sgx535_vertex_code vertex_code, mesh_code;
+    struct poulsback_frame_bo meshes, indices;
+    struct facet_mesh *mesh_blocks;
     struct poulsback_frame_writer *writer;
     poulsback_frame_shape shape;
     struct sgx535_fragment_instruction fragment[8];
@@ -403,17 +413,28 @@ static int large_draw(struct facet *f, const struct facet_vertex *vertices, uint
     return 0;
 }
 
+#include "native_mesh.h"
+
 int facet_frame(struct facet *f, const struct facet_vertex *vertices, uint32_t count,
                 struct facet_metrics *metrics)
 {
+    return facet_scene(f, vertices, count, NULL, 0, NULL, metrics);
+}
+
+int facet_scene(struct facet *f, const struct facet_vertex *vertices, uint32_t count,
+                const struct facet_index_batch *batches, uint32_t batch_count,
+                const float matrix[16], struct facet_metrics *metrics)
+{
     if (stop) return 0;
+    if (f->lost) return -EIO;
     memset(metrics, 0, sizeof(*metrics));
-    if (!count || count % 3) return error("vertex span", EINVAL);
+    if ((!count && !batch_count) || count % 3) return error("vertex span", EINVAL);
     if (count > facet_indexed_capacity()) return 2; /* Refused before submission. */
     double started = milliseconds();
     _Static_assert(sizeof(struct facet_vertex) == 32, "Rust/C vertex layout");
     poulsback_frame_begin(f->writer, &f->pds, &f->vertices);
-    int ret;
+    int ret = mesh_draw(f, batches, batch_count, matrix);
+    if (ret) return error("construct retained frame", -ret);
     if (count > facet_vertex_capacity()) {
         ret = large_draw(f, vertices, count);
         if (ret) return error("construct indexed frame", -ret);
@@ -433,6 +454,7 @@ int facet_frame(struct facet *f, const struct facet_vertex *vertices, uint32_t c
             offset += size;
         }
     }
+    metrics->draws = poulsback_frame_draws(f->writer);
     struct poulsback_frame_buffer target = {
         f->color[f->next].handle, f->stride, f->color[f->next].gpu_va, f->color[f->next].size};
     struct poulsback_frame_buffer depth = {f->depth.handle, 0, f->depth.gpu_va, f->depth.size};
@@ -503,6 +525,7 @@ int facet_close(struct facet *f)
         }
         free_bo(f, &f->pds); free_bo(f, &f->vertices); free_bo(f, &f->depth);
         free_bo(f, &f->geometry);
+        free_bo(f, &f->meshes); free_bo(f, &f->indices);
         if (f->syncobj) drmSyncobjDestroy(f->fd, f->syncobj);
         if (f->context) {
             struct poulsback_context_destroy context = {.abi = POULSBACK_EXEC_ABI, .handle = f->context};
@@ -527,6 +550,11 @@ int facet_close(struct facet *f)
     }
     device_poisoned |= f->lost;
     display_opened = false;
+    while (f->mesh_blocks) {
+        struct facet_mesh *next = f->mesh_blocks->next;
+        free(f->mesh_blocks);
+        f->mesh_blocks = next;
+    }
     free(f->words);
     free(f);
     return result;

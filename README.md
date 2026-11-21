@@ -5,10 +5,11 @@ directly at the inherited panel resolution (1600×768 on the VAIO P). It needs n
 Wayland, OpenGL or Mesa runtime. The original cube and an automatic workload
 explorer share the same native display backend.
 
-Rust transforms geometry and calculates diffuse face colors. The GPU clips and
-rasterizes the triangles, handles depth and writes scanout buffers. Two buffers
-alternate through KMS page flips. This version does not execute transforms or
-lighting on the GPU. It uses no textures or runtime crate dependencies.
+The demos transform geometry and calculate diffuse face colors in Rust. Native
+applications can also retain geometry in GPU memory and transform it with the
+Poulsback vertex compiler. The GPU clips and rasterizes triangles, handles depth
+and writes scanout buffers. Two buffers alternate through KMS page flips.
+Lighting remains on the CPU. There are no textures or runtime crate dependencies.
 
 ## Run
 
@@ -120,9 +121,16 @@ The default library needs no native driver or desktop graphics dependencies.
 Enable `native` to use `platform::Display` on x86 Linux. Its C build uses the same
 source list and compiler flags as the standalone demos.
 
-Retained quads currently live in CPU memory. Visible vertices still cross into
-the frame writer each frame; resident GPU terrain buffers are not implemented.
-The Cinnabar port uses this boundary to reuse the existing display lifecycle.
+`Display::mesh` uploads packed positions and colors into shared GPU storage.
+`Frame::mesh` selects quad ranges by index, and `Display::scene` applies a shared
+local-to-clip matrix on the GPU alongside dynamic clip-space triangles. Each
+quad uses four 16-byte vertices and six 16-bit indices. Mesh and frame ownership
+keep allocations alive through presentation. The arena grows to 128 MiB; index
+windows keep the existing vertex-fetch path within its 16-bit range. Capacity
+refusals happen before submission. Unknown GPU outcomes still stop rendering.
+
+Use a nearby common origin for retained meshes and the camera matrix. Applications
+that cover large worlds must rebase that origin to preserve float precision.
 
 ## Native integration
 

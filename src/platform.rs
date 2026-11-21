@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-use std::ffi::c_void;
+use crate::geometry::{Frame, Quad};
+use std::{ffi::c_void, rc::Rc};
 
 pub use crate::vertex::Vertex;
 #[repr(C)]
@@ -11,7 +12,31 @@ pub struct Metrics {
     pub present_ms: f64,
     pub draws: u32,
 }
+#[repr(C)]
+pub(crate) struct IndexBatch {
+    pub base: u32,
+    pub count: u32,
+    pub indices: *const u16,
+}
 extern "C" {
+    fn facet_mesh_create(
+        display: *mut c_void,
+        quads: *const Quad,
+        count: u32,
+        offset: *const f32,
+        mesh: *mut *mut c_void,
+        base: *mut u32,
+    ) -> i32;
+    fn facet_mesh_destroy(display: *mut c_void, mesh: *mut c_void);
+    fn facet_scene(
+        display: *mut c_void,
+        vertices: *const Vertex,
+        count: u32,
+        batches: *const IndexBatch,
+        batch_count: u32,
+        matrix: *const f32,
+        metrics: *mut Metrics,
+    ) -> i32;
     fn facet_open(width: *mut u32, height: *mut u32) -> *mut c_void;
     fn facet_frame(
         display: *mut c_void,
@@ -28,8 +53,36 @@ extern "C" {
 pub fn cpu_seconds() -> f64 {
     unsafe { facet_cpu_seconds() }
 }
-pub struct Display {
+pub(crate) struct NativeDisplay {
     raw: *mut c_void,
+}
+impl Drop for NativeDisplay {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe {
+                facet_close(self.raw);
+            }
+        }
+    }
+}
+/// A mesh keeps its display and allocation alive until its last frame releases it.
+#[derive(Clone)]
+pub struct Mesh(pub(crate) Rc<MeshAllocation>);
+pub(crate) struct MeshAllocation {
+    display: Rc<NativeDisplay>,
+    raw: *mut c_void,
+    pub base: u32,
+    pub quads: usize,
+}
+impl Drop for MeshAllocation {
+    fn drop(&mut self) {
+        unsafe {
+            facet_mesh_destroy(self.display.raw, self.raw);
+        }
+    }
+}
+pub struct Display {
+    native: Rc<NativeDisplay>,
     pub width: u32,
     pub height: u32,
 }
@@ -40,7 +93,11 @@ impl Display {
         if raw.is_null() {
             Err("native display initialization failed".into())
         } else {
-            Ok(Self { raw, width, height })
+            Ok(Self {
+                native: Rc::new(NativeDisplay { raw }),
+                width,
+                height,
+            })
         }
     }
     pub fn capacity(&self) -> usize {
@@ -58,7 +115,7 @@ impl Display {
             return Ok(0);
         }
         let capacity = u32::try_from(bytes.len()).map_err(|_| "input buffer is too large")?;
-        let count = unsafe { facet_read_input(self.raw, bytes.as_mut_ptr(), capacity) };
+        let count = unsafe { facet_read_input(self.native.raw, bytes.as_mut_ptr(), capacity) };
         if count < 0 {
             Err(format!("console input stopped ({count})"))
         } else {
@@ -72,7 +129,7 @@ impl Display {
         let mut metrics = Metrics::default();
         let result = unsafe {
             facet_frame(
-                self.raw,
+                self.native.raw,
                 vertices.as_ptr(),
                 vertices.len() as u32,
                 &mut metrics,
@@ -84,22 +141,84 @@ impl Display {
             Ok((result, metrics))
         }
     }
-    pub fn close(mut self) -> Result<(), String> {
-        let result = unsafe { facet_close(self.raw) };
-        self.raw = std::ptr::null_mut();
+    /// Uploads geometry once. The offset and frame matrix must use the same local origin.
+    pub fn mesh(&mut self, quads: &[Quad], offset: [f32; 3]) -> Result<Mesh, String> {
+        let count = u32::try_from(quads.len()).map_err(|_| "mesh is too large")?;
+        let mut raw = std::ptr::null_mut();
+        let mut base = 0;
+        let result = unsafe {
+            facet_mesh_create(
+                self.native.raw,
+                quads.as_ptr(),
+                count,
+                offset.as_ptr(),
+                &mut raw,
+                &mut base,
+            )
+        };
+        if result != 0 {
+            return Err(format!("mesh upload failed ({result})"));
+        }
+        Ok(Mesh(Rc::new(MeshAllocation {
+            display: self.native.clone(),
+            raw,
+            base,
+            quads: quads.len(),
+        })))
+    }
+
+    /// Presents retained geometry and the frame's dynamic clip-space triangles together.
+    pub fn scene(
+        &mut self,
+        frame: &Frame,
+        matrix: [[f32; 4]; 4],
+    ) -> Result<(i32, Metrics), String> {
+        if frame
+            .meshes
+            .iter()
+            .any(|mesh| !Rc::ptr_eq(&self.native, &mesh.0.display))
+        {
+            return Err("mesh belongs to another display".into());
+        }
+        let batches: Vec<_> = frame
+            .indices
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(i, v)| IndexBatch {
+                base: (i * 65536) as u32,
+                count: v.len() as u32,
+                indices: v.as_ptr(),
+            })
+            .collect();
+        let mut metrics = Metrics::default();
+        let result = unsafe {
+            facet_scene(
+                self.native.raw,
+                frame.vertices().as_ptr(),
+                frame.vertices().len() as u32,
+                batches.as_ptr(),
+                batches.len() as u32,
+                matrix.as_ptr().cast(),
+                &mut metrics,
+            )
+        };
+        if result < 0 {
+            Err(format!("native scene failed ({result})"))
+        } else {
+            Ok((result, metrics))
+        }
+    }
+
+    pub fn close(self) -> Result<(), String> {
+        let mut native =
+            Rc::try_unwrap(self.native).map_err(|_| "display still owns retained meshes")?;
+        let result = unsafe { facet_close(native.raw) };
+        native.raw = std::ptr::null_mut();
         if result == 0 {
             Ok(())
         } else {
-            Err(format!("native cleanup failed ({})", result))
-        }
-    }
-}
-impl Drop for Display {
-    fn drop(&mut self) {
-        if !self.raw.is_null() {
-            unsafe {
-                facet_close(self.raw);
-            }
+            Err(format!("native cleanup failed ({result})"))
         }
     }
 }

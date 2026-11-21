@@ -173,6 +173,9 @@ impl Display {
         frame: &Frame,
         matrix: [[f32; 4]; 4],
     ) -> Result<(i32, Metrics), String> {
+        if frame.vertices().len() > self.indexed_capacity() {
+            return Ok((2, Metrics::default()));
+        }
         if frame
             .meshes
             .iter()

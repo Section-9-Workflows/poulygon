@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Retained colored quads, expanded only when preparing a visible frame.
+//! Colored quads for CPU projection or retained GPU presentation.
 
 pub use crate::vertex::Vertex;
 

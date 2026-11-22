@@ -109,6 +109,7 @@ static int mesh_program(struct facet *f)
 static int mesh_draw(struct facet *f, const struct facet_index_batch *batches,
                       uint32_t count, const float matrix[16])
 {
+    f->index_upload_bytes = 0;
     if (!count) return 0;
     if (count > MESH_WINDOWS || !matrix) return -EINVAL;
     uint32_t constants[17] = {0};
@@ -122,12 +123,34 @@ static int mesh_draw(struct facet *f, const struct facet_index_batch *batches,
         if (!batch->count || batch->count % 3 || batch->count > 0x3fffffu ||
             batch->base % MESH_WINDOW_VERTICES || batch->base >= MESH_WINDOWS * MESH_WINDOW_VERTICES)
             return -EINVAL;
-        for (uint32_t i = 0; i < batch->count; ++i)
-            if (((uint64_t)batch->base + batch->indices[i] + 1u) * sizeof(struct mesh_vertex) > f->meshes.size)
-                return -EINVAL;
         bytes += (uint64_t)batch->count * sizeof(uint16_t);
     }
     if (bytes > SIZE_MAX) return -E2BIG;
+    bool unchanged = count == f->cached_batches && bytes == f->index_shadow_bytes;
+    size_t compared = 0;
+    for (uint32_t b = 0; b < count && unchanged; ++b) {
+        const struct facet_index_batch *batch = &batches[b];
+        size_t size = (size_t)batch->count * sizeof(uint16_t);
+        unchanged = batch->base == f->cached_indices[b].base &&
+            batch->count == f->cached_indices[b].count &&
+            !memcmp((uint8_t *)f->index_shadow + compared, batch->indices, size);
+        compared += size;
+    }
+    if (!unchanged) {
+        for (uint32_t b = 0; b < count; ++b) {
+            const struct facet_index_batch *batch = &batches[b];
+            for (uint32_t i = 0; i < batch->count; ++i)
+                if (((uint64_t)batch->base + batch->indices[i] + 1u) * sizeof(struct mesh_vertex) > f->meshes.size)
+                    return -EINVAL;
+        }
+        f->cached_batches = 0;
+        if (bytes != f->index_shadow_bytes) {
+            void *next = realloc(f->index_shadow, (size_t)bytes);
+            if (!next) return -ENOMEM;
+            f->index_shadow = next;
+            f->index_shadow_bytes = (size_t)bytes;
+        }
+    }
     int ret = mesh_program(f);
     if (ret) return ret;
     if (bytes > f->indices.size) {
@@ -150,7 +173,13 @@ static int mesh_draw(struct facet *f, const struct facet_index_batch *batches,
     for (uint32_t b = 0; b < count; ++b) {
         const struct facet_index_batch *batch = &batches[b];
         size_t size = (size_t)batch->count * sizeof(uint16_t);
-        memcpy((uint8_t *)f->indices.map + offset, batch->indices, size);
+        if (!unchanged) {
+            memcpy((uint8_t *)f->indices.map + offset, batch->indices, size);
+            memcpy((uint8_t *)f->index_shadow + offset, batch->indices, size);
+            f->cached_indices[b].base = batch->base;
+            f->cached_indices[b].count = batch->count;
+            f->index_upload_bytes += (uint32_t)size;
+        }
         draw.count = batch->count;
         draw.index_address = f->indices.gpu_va + offset;
         draw.element[0] = (struct poulsback_frame_gpu_element){
@@ -160,5 +189,6 @@ static int mesh_draw(struct facet *f, const struct facet_index_batch *batches,
         if (ret) return ret;
         offset += size;
     }
+    f->cached_batches = count;
     return 0;
 }

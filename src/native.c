@@ -42,6 +42,10 @@ struct facet {
     struct sgx535_vertex_code vertex_code, mesh_code;
     struct poulsback_frame_bo meshes, indices;
     struct facet_mesh *mesh_blocks;
+    uint16_t *index_shadow;
+    size_t index_shadow_bytes;
+    uint32_t cached_batches, index_upload_bytes;
+    struct { uint32_t base, count; } cached_indices[MESH_WINDOWS];
     struct poulsback_frame_writer *writer;
     poulsback_frame_shape shape;
     struct sgx535_fragment_instruction fragment[8];
@@ -438,7 +442,6 @@ int facet_scene(struct facet *f, const struct facet_vertex *vertices, uint32_t c
     if (count > facet_vertex_capacity()) {
         ret = large_draw(f, vertices, count);
         if (ret) return error("construct indexed frame", -ret);
-        metrics->draws = poulsback_frame_draws(f->writer);
     } else {
         memcpy(f->words, vertices, count * sizeof(*vertices));
         const uint32_t batch = POULSBACK_FRAME_MAX_VERTICES / 3u * 3u;
@@ -455,6 +458,7 @@ int facet_scene(struct facet *f, const struct facet_vertex *vertices, uint32_t c
         }
     }
     metrics->draws = poulsback_frame_draws(f->writer);
+    metrics->index_upload_bytes = f->index_upload_bytes;
     struct poulsback_frame_buffer target = {
         f->color[f->next].handle, f->stride, f->color[f->next].gpu_va, f->color[f->next].size};
     struct poulsback_frame_buffer depth = {f->depth.handle, 0, f->depth.gpu_va, f->depth.size};
@@ -542,6 +546,7 @@ int facet_close(struct facet *f)
         if (release_vt) ioctl(0, VT_RELDISP, 1);
         if (ioctl(0, VT_SETMODE, &f->vt)) result = error("restore VT switching", errno);
     }
+    free(f->index_shadow);
     if (f->saved) drmModeFreeCrtc(f->saved);
     if (f->fd >= 0) close(f->fd);
     for (unsigned i = f->signal_count; i > 0; --i) {

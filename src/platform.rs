@@ -11,6 +11,7 @@ pub struct Metrics {
     pub completion_ms: f64,
     pub present_ms: f64,
     pub draws: u32,
+    pub index_upload_bytes: u32,
 }
 #[repr(C)]
 pub(crate) struct IndexBatch {
@@ -170,7 +171,7 @@ impl Display {
     /// Presents retained geometry and the frame's dynamic clip-space triangles together.
     pub fn scene(
         &mut self,
-        frame: &Frame,
+        frame: &mut Frame,
         matrix: [[f32; 4]; 4],
     ) -> Result<(i32, Metrics), String> {
         if frame.vertices().len() > self.indexed_capacity() {
@@ -183,6 +184,8 @@ impl Display {
         {
             return Err("mesh belongs to another display".into());
         }
+        let prepare_started = std::time::Instant::now();
+        frame.prepare_indices()?;
         let batches: Vec<_> = frame
             .indices
             .iter()
@@ -194,6 +197,7 @@ impl Display {
                 indices: v.as_ptr(),
             })
             .collect();
+        let prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
         let mut metrics = Metrics::default();
         let result = unsafe {
             facet_scene(
@@ -206,6 +210,7 @@ impl Display {
                 &mut metrics,
             )
         };
+        metrics.construct_ms += prepare_ms;
         if result < 0 {
             Err(format!("native scene failed ({result})"))
         } else {

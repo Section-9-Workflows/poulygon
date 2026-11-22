@@ -32,6 +32,12 @@ pub struct Frame {
     pub(crate) meshes: Vec<crate::platform::Mesh>,
     #[cfg(feature = "native")]
     pub(crate) indices: Vec<Vec<u16>>,
+    #[cfg(feature = "native")]
+    ranges: Vec<std::ops::Range<usize>>,
+    #[cfg(feature = "native")]
+    cached_ranges: Vec<std::ops::Range<usize>>,
+    #[cfg(feature = "native")]
+    indices_valid: bool,
 }
 
 impl Frame {
@@ -43,6 +49,12 @@ impl Frame {
             meshes: Vec::new(),
             #[cfg(feature = "native")]
             indices: Vec::new(),
+            #[cfg(feature = "native")]
+            ranges: Vec::new(),
+            #[cfg(feature = "native")]
+            cached_ranges: Vec::new(),
+            #[cfg(feature = "native")]
+            indices_valid: false,
         }
     }
 
@@ -51,9 +63,7 @@ impl Frame {
         #[cfg(feature = "native")]
         {
             self.meshes.clear();
-            for page in &mut self.indices {
-                page.clear();
-            }
+            self.ranges.clear();
         }
     }
 
@@ -72,8 +82,31 @@ impl Frame {
             if range.start > range.end || range.end > mesh.0.quads {
                 return Err("invalid mesh range");
             }
-            for quad in range {
-                let vertex = mesh.0.base as usize + quad * 4;
+            if range.is_empty() {
+                continue;
+            }
+            let base = mesh.0.base as usize;
+            let vertices = base + range.start * 4..base + range.end * 4;
+            if let Some(previous) = self.ranges.last_mut().filter(|r| r.end == vertices.start) {
+                previous.end = vertices.end;
+            } else {
+                self.ranges.push(vertices);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "native")]
+    pub(crate) fn prepare_indices(&mut self) -> Result<(), &'static str> {
+        if self.indices_valid && self.ranges == self.cached_ranges {
+            return Ok(());
+        }
+        self.indices_valid = false;
+        for page in &mut self.indices {
+            page.clear();
+        }
+        for range in &self.ranges {
+            for vertex in range.clone().step_by(4) {
                 let page = vertex / 65536;
                 if self.indices.len() <= page {
                     self.indices.resize_with(page + 1, Vec::new);
@@ -88,13 +121,15 @@ impl Frame {
                 out.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
             }
         }
+        self.cached_ranges.clone_from(&self.ranges);
+        self.indices_valid = true;
         Ok(())
     }
 
     pub fn index_count(&self) -> usize {
         let count = self.vertices.len();
         #[cfg(feature = "native")]
-        let count = count + self.indices.iter().map(Vec::len).sum::<usize>();
+        let count = count + self.ranges.iter().map(|r| r.len() / 4 * 6).sum::<usize>();
         count
     }
 

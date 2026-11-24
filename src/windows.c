@@ -6,6 +6,7 @@
 #include <windowsx.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
+#include <GL/wglext.h>
 #include <errno.h>
 #include <math.h>
 #include <stddef.h>
@@ -19,7 +20,7 @@
 #define INPUT_EVENTS 1024u
 struct input_event { uint16_t kind, code; int32_t value; };
 struct facet_mesh { uint32_t base, count; int used; struct facet_mesh *next; };
-struct mesh_vertex { float position[3]; uint8_t color[4]; };
+struct mesh_vertex { float position[3]; uint8_t color[4]; int8_t normal[4]; };
 struct facet {
     HWND window;
     HDC dc;
@@ -90,8 +91,11 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM 
     }
     if (!f) return DefWindowProcW(window, message, w, l);
     switch (message) {
+    case WM_SETCURSOR:
+        if (LOWORD(l) == HTCLIENT) { SetCursor(NULL); return TRUE; }
+        break;
     case WM_CLOSE: f->closed = 1; return 0;
-    case WM_SETFOCUS: f->focused = 1; return 0;
+    case WM_SETFOCUS: f->focused = 1; SetCursor(NULL); return 0;
     case WM_KILLFOCUS:
         f->focused = 0;
         capture(f, 0);
@@ -149,6 +153,51 @@ static PROC gl_proc(const char *name)
     if ((uintptr_t)proc <= 3 || proc == (PROC)(intptr_t)-1) return NULL;
     return proc;
 }
+static int has_extension(const char *extensions, const char *name)
+{
+    if (!extensions) return 0;
+    size_t length = strlen(name);
+    for (const char *p = extensions; (p = strstr(p, name)); p += length)
+        if ((p == extensions || p[-1] == ' ') && (p[length] == ' ' || !p[length])) return 1;
+    return 0;
+}
+static int multisample_format(HDC dc)
+{
+    PFNWGLGETEXTENSIONSSTRINGARBPROC extensions = (PFNWGLGETEXTENSIONSSTRINGARBPROC)gl_proc("wglGetExtensionsStringARB");
+    PFNWGLCHOOSEPIXELFORMATARBPROC choose = (PFNWGLCHOOSEPIXELFORMATARBPROC)gl_proc("wglChoosePixelFormatARB");
+    if (!extensions || !choose) return 0;
+    const char *supported = extensions(dc);
+    if (!has_extension(supported, "WGL_ARB_pixel_format") || !has_extension(supported, "WGL_ARB_multisample")) return 0;
+    for (int samples = 4; samples >= 2; samples /= 2) {
+        const int attributes[] = {
+            WGL_DRAW_TO_WINDOW_ARB, TRUE, WGL_SUPPORT_OPENGL_ARB, TRUE,
+            WGL_ACCELERATION_ARB, WGL_FULL_ACCELERATION_ARB,
+            WGL_DOUBLE_BUFFER_ARB, TRUE, WGL_PIXEL_TYPE_ARB, WGL_TYPE_RGBA_ARB,
+            WGL_COLOR_BITS_ARB, 24, WGL_DEPTH_BITS_ARB, 24,
+            WGL_SAMPLE_BUFFERS_ARB, 1, WGL_SAMPLES_ARB, samples, 0
+        };
+        int format = 0; UINT count = 0;
+        if (choose(dc, attributes, NULL, 1, &format, &count) && count) return format;
+    }
+    return 0;
+}
+static int open_window(struct facet *f, const WNDCLASSW *wc, uint32_t width, uint32_t height,
+                       int format, PIXELFORMATDESCRIPTOR *pfd)
+{
+    f->window = CreateWindowW(wc->lpszClassName, L"Poulygon", WS_POPUP, 0, 0,
+        (int)width, (int)height, NULL, NULL, wc->hInstance, f);
+    if (!f->window) return 0;
+    f->dc = GetDC(f->window);
+    if (!f->dc) return 0;
+    if (!format) format = ChoosePixelFormat(f->dc, pfd);
+    if (!format || !DescribePixelFormat(f->dc, format, sizeof(*pfd), pfd)) return 0;
+    if (pfd->dwFlags & PFD_GENERIC_FORMAT) {
+        fprintf(stderr, "Poulygon requires a hardware OpenGL driver\n"); return 0;
+    }
+    if (!SetPixelFormat(f->dc, format, pfd)) return 0;
+    f->context = wglCreateContext(f->dc);
+    return f->context && wglMakeCurrent(f->dc, f->context);
+}
 struct facet *facet_open(uint32_t *width, uint32_t *height)
 {
     if (active) return NULL;
@@ -161,20 +210,19 @@ struct facet *facet_open(uint32_t *width, uint32_t *height)
     if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) goto fail;
     *width = (uint32_t)GetSystemMetrics(SM_CXSCREEN);
     *height = (uint32_t)GetSystemMetrics(SM_CYSCREEN);
-    f->window = CreateWindowW(wc.lpszClassName, L"Poulygon", WS_POPUP, 0, 0,
-        (int)*width, (int)*height, NULL, NULL, wc.hInstance, f);
-    if (!f->window) goto fail;
-    f->dc = GetDC(f->window);
     PIXELFORMATDESCRIPTOR pfd = {0};
     pfd.nSize = sizeof(pfd); pfd.nVersion = 1;
     pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
     pfd.iPixelType = PFD_TYPE_RGBA; pfd.cColorBits = 32; pfd.cDepthBits = 24;
-    int format = ChoosePixelFormat(f->dc, &pfd);
-    if (!format || !SetPixelFormat(f->dc, format, &pfd)) goto fail;
-    DescribePixelFormat(f->dc, format, sizeof(pfd), &pfd);
-    if (pfd.dwFlags & PFD_GENERIC_FORMAT) { fprintf(stderr, "Poulygon requires a hardware OpenGL driver\n"); goto fail; }
-    f->context = wglCreateContext(f->dc);
-    if (!f->context || !wglMakeCurrent(f->dc, f->context)) goto fail;
+    if (!open_window(f, &wc, *width, *height, 0, &pfd)) goto fail;
+    /* WGL extensions need a current context; a window's pixel format is immutable. */
+    int format = multisample_format(f->dc);
+    if (format) {
+        wglMakeCurrent(NULL, NULL); wglDeleteContext(f->context); f->context = NULL;
+        ReleaseDC(f->window, f->dc); f->dc = NULL;
+        DestroyWindow(f->window); f->window = NULL;
+        if (!open_window(f, &wc, *width, *height, format, &pfd)) goto fail;
+    }
 #define LOAD(member, type, name) f->member = (type)gl_proc(name); if (!f->member) goto fail
     LOAD(gen_buffers, PFNGLGENBUFFERSPROC, "glGenBuffers");
     LOAD(delete_buffers, PFNGLDELETEBUFFERSPROC, "glDeleteBuffers");
@@ -197,10 +245,31 @@ struct facet *facet_open(uint32_t *width, uint32_t *height)
     glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
+    glEnable(GL_MULTISAMPLE);
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    const GLfloat ambient[] = {0.58f, 0.62f, 0.68f, 1.0f};
+    const GLfloat sunlight[] = {0.48f, 0.44f, 0.36f, 1.0f};
+    const GLfloat direction[] = {0.35f, 0.85f, 0.40f, 0.0f};
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, ambient);
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, sunlight);
+    glLightfv(GL_LIGHT0, GL_POSITION, direction);
+    glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+    glEnable(GL_COLOR_MATERIAL); glEnable(GL_LIGHT0); glEnable(GL_NORMALIZE);
     glClearColor(0.02f, 0.025f, 0.04f, 1.0f);
     RAWINPUTDEVICE mouse = {1, 2, 0, f->window};
     if (!RegisterRawInputDevices(&mouse, 1, sizeof(mouse))) goto fail;
-    fprintf(stderr, "OpenGL: %s / %s / %s; %ux%u\n", glGetString(GL_VENDOR), glGetString(GL_RENDERER), glGetString(GL_VERSION), *width, *height);
+    GLint samples = 0;
+    glGetIntegerv(GL_SAMPLES, &samples);
+    char info[512];
+    int length = snprintf(info, sizeof(info),
+        "OpenGL: %.100s / %.100s / %.100s; %ux%u\nOpenGL quality: %d samples; directional terrain lighting\n",
+        glGetString(GL_VENDOR), glGetString(GL_RENDERER), glGetString(GL_VERSION), *width, *height, samples);
+    /* Share the Rust host's redirected stderr without relying on C stdio setup. */
+    if (length > 0) {
+        DWORD written;
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), info,
+            (DWORD)((size_t)length < sizeof(info) ? (size_t)length : sizeof(info) - 1), &written, NULL);
+    }
     ShowWindow(f->window, SW_SHOW); UpdateWindow(f->window);
     active = f;
     return f;
@@ -242,13 +311,26 @@ int facet_mesh_create(struct facet *f, const struct facet_quad *quads, uint32_t 
     if (!block) return -ENOSPC;
     struct mesh_vertex *vertices = malloc((size_t)needed * sizeof(*vertices));
     if (!vertices) return -ENOMEM;
-    for (uint32_t q = 0; q < count; ++q) for (unsigned v = 0; v < 4; ++v) {
-        struct mesh_vertex *vertex = &vertices[q * 4u + v];
+    for (uint32_t q = 0; q < count; ++q) {
+        double a[3], b[3], normal[3];
         for (unsigned k = 0; k < 3; ++k) {
-            vertex->position[k] = quads[q].points[v][k] + offset[k];
-            if (!isfinite(vertex->position[k])) { free(vertices); return -EINVAL; }
+            a[k] = (double)quads[q].points[1][k] - quads[q].points[0][k];
+            b[k] = (double)quads[q].points[2][k] - quads[q].points[0][k];
         }
-        memcpy(vertex->color, quads[q].color, 4);
+        for (unsigned k = 0; k < 3; ++k)
+            normal[k] = a[(k + 1) % 3] * b[(k + 2) % 3] - a[(k + 2) % 3] * b[(k + 1) % 3];
+        double length = hypot(hypot(normal[0], normal[1]), normal[2]);
+        if (!isfinite(length)) { free(vertices); return -EINVAL; }
+        for (unsigned v = 0; v < 4; ++v) {
+            struct mesh_vertex *vertex = &vertices[q * 4u + v];
+            for (unsigned k = 0; k < 3; ++k) {
+                vertex->position[k] = quads[q].points[v][k] + offset[k];
+                if (!isfinite(vertex->position[k])) { free(vertices); return -EINVAL; }
+                vertex->normal[k] = length > 0.0 ? (int8_t)lround(normal[k] / length * 127.0) : 0;
+            }
+            vertex->normal[3] = 0;
+            memcpy(vertex->color, quads[q].color, 4);
+        }
     }
     struct facet_mesh *remaining = NULL;
     if (block->count > needed) {
@@ -292,16 +374,19 @@ int facet_scene(struct facet *f, const struct facet_vertex *vertices, uint32_t c
     glMatrixMode(GL_MODELVIEW); glLoadIdentity();
     glMatrixMode(GL_PROJECTION); glLoadMatrixf(matrix);
     f->bind_buffer(GL_ARRAY_BUFFER, f->meshes);
+    glEnable(GL_LIGHTING); glEnableClientState(GL_NORMAL_ARRAY);
     for (uint32_t b = 0; b < batch_count; ++b) {
         if (batches[b].base > MESH_VERTICES - 65536u || batches[b].count > 0x3fffffu || batches[b].count % 3u) return -EINVAL;
         uintptr_t offset = (uintptr_t)batches[b].base * sizeof(struct mesh_vertex);
         glVertexPointer(3, GL_FLOAT, sizeof(struct mesh_vertex), (void *)offset);
         glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(struct mesh_vertex), (void *)(offset + offsetof(struct mesh_vertex, color)));
+        glNormalPointer(GL_BYTE, sizeof(struct mesh_vertex), (void *)(offset + offsetof(struct mesh_vertex, normal)));
         glDrawElements(GL_TRIANGLES, (GLsizei)batches[b].count, GL_UNSIGNED_SHORT, batches[b].indices);
         ++metrics->draws;
         metrics->index_upload_bytes += batches[b].count * sizeof(uint16_t);
     }
     f->bind_buffer(GL_ARRAY_BUFFER, 0);
+    glDisable(GL_LIGHTING); glDisableClientState(GL_NORMAL_ARRAY);
     if (count) {
         glLoadIdentity();
         glVertexPointer(4, GL_FLOAT, sizeof(*vertices), vertices->position);

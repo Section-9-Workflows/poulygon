@@ -202,7 +202,13 @@ geometry APIs are shared with the Linux backend.
 
 `tools/Dockerfile.windows` builds the executable and its Rust standard library
 on a Linux build host. Run `poulygon.exe cube --run-dir <new-log-directory>`.
-Q, Escape or Alt+F4 exits. A software OpenGL driver is refused.
+Q, Escape or Alt+F4 exits. The desktop cursor is hidden over the game.
+The backend requests 4× multisampling, then 2×, and uses the ordinary hardware
+format when neither is available. Startup logs report the selected sample count.
+Retained meshes use flat face normals for directional lighting over their existing
+colors. This is fixed warm sunlight with cool fill; it has no cast shadows or
+time-of-day cycle. Screen-space geometry keeps its original colors. A software
+OpenGL driver is refused.
 
 The rotating cube has been observed on a Samsung R580/R590 with Windows 7 SP1
 64-bit and a GeForce 310M. This does not establish compatibility with every

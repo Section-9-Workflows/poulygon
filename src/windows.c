@@ -159,14 +159,10 @@ struct facet *facet_open(uint32_t *width, uint32_t *height)
     wc.hInstance = GetModuleHandleW(NULL); wc.lpszClassName = L"PoulygonWindow";
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) goto fail;
-    RECT rect = {0, 0, 1280, 720};
-    if (rect.right > GetSystemMetrics(SM_CXSCREEN) - 80) rect.right = GetSystemMetrics(SM_CXSCREEN) - 80;
-    if (rect.bottom > GetSystemMetrics(SM_CYSCREEN) - 100) rect.bottom = GetSystemMetrics(SM_CYSCREEN) - 100;
-    *width = (uint32_t)rect.right; *height = (uint32_t)rect.bottom;
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    AdjustWindowRect(&rect, style, FALSE);
-    f->window = CreateWindowW(wc.lpszClassName, L"Poulygon", style, CW_USEDEFAULT, CW_USEDEFAULT,
-        rect.right - rect.left, rect.bottom - rect.top, NULL, NULL, wc.hInstance, f);
+    *width = (uint32_t)GetSystemMetrics(SM_CXSCREEN);
+    *height = (uint32_t)GetSystemMetrics(SM_CYSCREEN);
+    f->window = CreateWindowW(wc.lpszClassName, L"Poulygon", WS_POPUP, 0, 0,
+        (int)*width, (int)*height, NULL, NULL, wc.hInstance, f);
     if (!f->window) goto fail;
     f->dc = GetDC(f->window);
     PIXELFORMATDESCRIPTOR pfd = {0};

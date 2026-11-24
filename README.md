@@ -197,12 +197,12 @@ release. This branch is experimental; compilation alone does not qualify it.
 ## Windows preview
 
 The `native` feature also supports `x86_64-win7-windows-gnu`. The Windows backend
-uses a window, raw mouse input and hardware OpenGL vertex buffers. Scene and
+uses a borderless fullscreen window, raw mouse input and hardware OpenGL vertex buffers. Scene and
 geometry APIs are shared with the Linux backend.
 
 `tools/Dockerfile.windows` builds the executable and its Rust standard library
 on a Linux build host. Run `poulygon.exe cube --run-dir <new-log-directory>`.
-Q, Escape or the window's Close button exits. A software OpenGL driver is refused.
+Q, Escape or Alt+F4 exits. A software OpenGL driver is refused.
 
 The rotating cube has been observed on a Samsung R580/R590 with Windows 7 SP1
 64-bit and a GeForce 310M. This does not establish compatibility with every

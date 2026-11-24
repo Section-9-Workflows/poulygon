@@ -247,8 +247,8 @@ struct facet *facet_open(uint32_t *width, uint32_t *height)
     glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
     glEnable(GL_MULTISAMPLE);
     glMatrixMode(GL_MODELVIEW); glLoadIdentity();
-    const GLfloat ambient[] = {0.58f, 0.62f, 0.68f, 1.0f};
-    const GLfloat sunlight[] = {0.48f, 0.44f, 0.36f, 1.0f};
+    const GLfloat ambient[] = {0.32f, 0.38f, 0.48f, 1.0f};
+    const GLfloat sunlight[] = {0.80f, 0.68f, 0.50f, 1.0f};
     const GLfloat direction[] = {0.35f, 0.85f, 0.40f, 0.0f};
     glLightModelfv(GL_LIGHT_MODEL_AMBIENT, ambient);
     glLightfv(GL_LIGHT0, GL_DIFFUSE, sunlight);

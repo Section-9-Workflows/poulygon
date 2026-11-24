@@ -2,6 +2,7 @@
 use std::{env, process::Command};
 
 fn main() {
+    println!("cargo:rerun-if-changed=src/windows.c");
     println!("cargo:rerun-if-changed=src/native.c");
     println!("cargo:rerun-if-changed=src/native.h");
     println!("cargo:rerun-if-changed=src/native_mesh.h");
@@ -16,6 +17,37 @@ fn main() {
         return;
     }
     let target = env::var("TARGET").expect("Cargo target");
+    if target == "x86_64-win7-windows-gnu" {
+        let out = env::var("OUT_DIR").expect("Cargo output directory");
+        let object = format!("{out}/windows.o");
+        let status = Command::new("x86_64-w64-mingw32-gcc")
+            .args([
+                "-std=c11",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Wno-cast-function-type",
+                "-c",
+                "src/windows.c",
+                "-o",
+                &object,
+            ])
+            .status()
+            .expect("start Windows compiler");
+        assert!(status.success(), "Windows native compilation failed");
+        assert!(Command::new("x86_64-w64-mingw32-ar")
+            .args(["rcs", &format!("{out}/libfacet_native.a"), &object])
+            .status()
+            .expect("archive Windows backend")
+            .success());
+        println!("cargo:rustc-link-search=native={out}");
+        println!("cargo:rustc-link-lib=static=facet_native");
+        for lib in ["opengl32", "gdi32", "user32"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+        return;
+    }
     if !target.contains("linux") || !(target.starts_with("i686-") || target.starts_with("x86_64-"))
     {
         panic!("native Poulsback presentation requires x86 Linux");

@@ -1,0 +1,14 @@
+FROM rust:1.99.0-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 && rm -rf /var/lib/apt/lists/*
+RUN rustup component add rust-src
+ENV RUSTC_BOOTSTRAP=1 CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=/target CARGO_TARGET_X86_64_WIN7_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+WORKDIR /source
+COPY . .
+RUN --mount=type=cache,id=poulygon-win7-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=poulygon-win7-target,target=/target \
+    cargo build -Z build-std=std,panic_abort --release --target x86_64-win7-windows-gnu --features native \
+    && mkdir /out && cp /target/x86_64-win7-windows-gnu/release/poulygon.exe /out/ \
+    && x86_64-w64-mingw32-objdump -p /out/poulygon.exe > /out/imports.txt \
+    && cd /out && sha256sum poulygon.exe > SHA256SUMS
+FROM scratch
+COPY --from=build /out/ /

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Linux input events. Console text remains separate so the user's keymap owns typing.
-use std::{ffi::CString, os::unix::ffi::OsStrExt, path::Path};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+use std::{ffi::CString, path::Path};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
@@ -26,7 +28,10 @@ pub struct Device {
 
 impl Device {
     pub fn open(path: &Path) -> std::io::Result<Self> {
+        #[cfg(unix)]
         let path = CString::new(path.as_os_str().as_bytes())?;
+        #[cfg(windows)]
+        let path = CString::new(path.as_os_str().to_string_lossy().as_bytes())?;
         let fd = unsafe { facet_input_open(path.as_ptr()) };
         if fd < 0 {
             return Err(std::io::Error::from_raw_os_error(-fd));

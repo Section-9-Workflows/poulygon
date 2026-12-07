@@ -29,6 +29,13 @@ extern "C" {
         base: *mut u32,
     ) -> i32;
     fn facet_mesh_destroy(display: *mut c_void, mesh: *mut c_void);
+    #[cfg(target_os = "windows")]
+    fn facet_lighting(
+        display: *mut c_void,
+        ambient: *const f32,
+        diffuse: *const f32,
+        direction: *const f32,
+    );
     fn facet_scene(
         display: *mut c_void,
         vertices: *const Vertex,
@@ -88,6 +95,26 @@ pub struct Display {
     pub height: u32,
 }
 impl Display {
+    /// Changes retained terrain lighting without re-uploading its vertices.
+    #[cfg(target_os = "windows")]
+    pub fn set_lighting(&mut self, ambient: [f32; 3], diffuse: [f32; 3], direction: [f32; 3]) {
+        if ambient
+            .iter()
+            .chain(&diffuse)
+            .chain(&direction)
+            .all(|v| v.is_finite())
+        {
+            unsafe {
+                facet_lighting(
+                    self.native.raw,
+                    ambient.as_ptr(),
+                    diffuse.as_ptr(),
+                    direction.as_ptr(),
+                )
+            };
+        }
+    }
+
     pub fn open() -> Result<Self, String> {
         let (mut width, mut height) = (0, 0);
         let raw = unsafe { facet_open(&mut width, &mut height) };

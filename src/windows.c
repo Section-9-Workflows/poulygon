@@ -27,7 +27,7 @@ struct facet {
     HGLRC context;
     GLuint meshes;
     struct facet_mesh *blocks;
-    int closed, focused, captured;
+    int closed, focused, captured, screenshot;
     uint8_t keys[96], text[4096];
     uint32_t text_count, event_read, event_write;
     WCHAR surrogate;
@@ -103,6 +103,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM 
             if (f->keys[i / 8] & (1u << (i % 8))) event(f, 1, (uint16_t)i, 0);
         return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: {
+        if (message == WM_KEYDOWN && w == VK_F12 && !(l & (1L << 30))) f->screenshot = 1;
         uint16_t code = key_code(l);
         if (code) event(f, 1, code, message == WM_KEYDOWN || message == WM_SYSKEYDOWN);
         if (message == WM_SYSKEYDOWN && w == VK_F4) return DefWindowProcW(window, message, w, l);
@@ -360,6 +361,49 @@ void facet_mesh_destroy(struct facet *f, struct facet_mesh *mesh)
         } else block = block->next;
     }
 }
+/* Read the rendered buffer: desktop capture can return an old fullscreen image. */
+static void screenshot(struct facet *f)
+{
+    GLint viewport[4], alignment, buffer;
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    if (viewport[2] <= 0 || viewport[3] <= 0 || viewport[2] > 16384 || viewport[3] > 16384) return;
+    size_t row = (size_t)viewport[2] * 3u;
+    unsigned char *pixels = malloc(row * (size_t)viewport[3]);
+    if (!pixels) return;
+    glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
+    glGetIntegerv(GL_READ_BUFFER, &buffer);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadBuffer(GL_BACK);
+    glReadPixels(viewport[0], viewport[1], viewport[2], viewport[3], GL_RGB, GL_UNSIGNED_BYTE, pixels);
+    GLenum error = glGetError();
+    glReadBuffer((GLenum)buffer);
+    glPixelStorei(GL_PACK_ALIGNMENT, alignment);
+    FILE *file = error == GL_NO_ERROR ? fopen("poulygon-frame.tmp", "wb") : NULL;
+    if (file) {
+        int ok = fprintf(file, "P6\n%d %d\n255\n", viewport[2], viewport[3]) > 0;
+        for (int y = viewport[3] - 1; y >= 0 && ok; --y)
+            ok = fwrite(pixels + (size_t)y * row, 1, row, file) == row;
+        if (fclose(file)) ok = 0;
+        if (ok && MoveFileExW(L"poulygon-frame.tmp", L"poulygon-frame.ppm", MOVEFILE_REPLACE_EXISTING))
+            fprintf(stderr, "Saved rendered frame to poulygon-frame.ppm\n");
+        else fprintf(stderr, "Could not save rendered frame\n");
+    } else fprintf(stderr, "Could not capture rendered frame (GL error %u)\n", (unsigned)error);
+    free(pixels);
+    (void)f;
+}
+
+void facet_lighting(struct facet *f, const float ambient[3], const float diffuse[3], const float direction[3])
+{
+    (void)f;
+    GLfloat a[4] = {ambient[0], ambient[1], ambient[2], 1.0f};
+    GLfloat d[4] = {diffuse[0], diffuse[1], diffuse[2], 1.0f};
+    GLfloat p[4] = {direction[0], direction[1], direction[2], 0.0f};
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, a);
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, d);
+    glLightfv(GL_LIGHT0, GL_POSITION, p);
+}
+
 int facet_scene(struct facet *f, const struct facet_vertex *vertices, uint32_t count,
                 const struct facet_index_batch *batches, uint32_t batch_count, const float matrix[16],
                 struct facet_metrics *metrics)
@@ -396,6 +440,7 @@ int facet_scene(struct facet *f, const struct facet_vertex *vertices, uint32_t c
     if (glGetError() != GL_NO_ERROR) return -EIO;
     metrics->submit_ms = milliseconds() - start;
     start = milliseconds();
+    if (f->screenshot) { f->screenshot = 0; screenshot(f); }
     if (!SwapBuffers(f->dc)) return -EIO;
     metrics->present_ms = milliseconds() - start;
     if (IsIconic(f->window)) Sleep(50);
